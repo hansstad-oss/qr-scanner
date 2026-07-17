@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>QR Response Scanner</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
+<style>
+  :root{
+    --ink:#16232E;
+    --paper:#FAFBFC;
+    --line:#D8DFE4;
+    --ok:#0E8A6D;
+    --dup:#C77D0A;
+    --err:#B3372F;
+    --accent:#1F5FA8;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background:var(--paper);color:var(--ink);
+    min-height:100vh;display:flex;flex-direction:column;
+    padding:12px 12px 24px;max-width:560px;margin:0 auto;
+  }
+  header{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:10px}
+  h1{font-size:1.05rem;font-weight:800;letter-spacing:.02em;text-transform:uppercase}
+  #count{font-family:var(--mono);font-size:.9rem;color:var(--accent);font-weight:700}
+
+  /* Controls */
+  .controls{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}
+  button{
+    font:inherit;font-weight:700;font-size:.85rem;
+    padding:11px 4px;border-radius:10px;border:1.5px solid var(--line);
+    background:#fff;color:var(--ink);cursor:pointer;
+  }
+  button:active{transform:scale(.97)}
+  button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+  button:disabled{opacity:.35;pointer-events:none}
+  #btnStart{background:var(--ok);border-color:var(--ok);color:#fff}
+  #btnStop{background:var(--ink);border-color:var(--ink);color:#fff}
+  #btnReset{color:var(--err);border-color:var(--err)}
+
+  /* Status strip — flashes on each scan */
+  #status{
+    border-radius:10px;padding:10px 12px;margin-bottom:10px;
+    font-size:.9rem;font-weight:600;min-height:42px;
+    background:#EEF1F3;border:1.5px solid var(--line);
+    display:flex;align-items:center;justify-content:center;text-align:center;
+    transition:background .15s,color .15s,border-color .15s;
+  }
+  #status.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+  #status.dup{background:var(--dup);border-color:var(--dup);color:#fff}
+  #status.err{background:var(--err);border-color:var(--err);color:#fff}
+
+  /* Camera */
+  #camWrap{
+    display:none;position:relative;border-radius:14px;overflow:hidden;
+    background:#000;margin-bottom:10px;aspect-ratio:3/4;
+  }
+  #camWrap.on{display:block}
+  video{width:100%;height:100%;object-fit:cover;display:block}
+  #reticle{
+    position:absolute;inset:18%;border:2.5px solid rgba(255,255,255,.85);
+    border-radius:14px;pointer-events:none;
+    box-shadow:0 0 0 999px rgba(0,0,0,.25);
+  }
+
+  /* Panels */
+  .panel{display:none}
+  .panel.on{display:block}
+  .panel h2{
+    font-size:.75rem;font-weight:800;text-transform:uppercase;
+    letter-spacing:.08em;color:#5A6B78;margin:6px 0 6px;
+  }
+  table{width:100%;border-collapse:collapse;background:#fff;border:1.5px solid var(--line);border-radius:10px;overflow:hidden}
+  th,td{padding:9px 12px;text-align:left;font-size:.92rem;border-bottom:1px solid var(--line)}
+  th{background:#EEF1F3;font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:#5A6B78}
+  td{font-family:var(--mono)}
+  tr:last-child td{border-bottom:none}
+  .num{text-align:right}
+
+  /* Chart */
+  .barRow{display:grid;grid-template-columns:minmax(52px,auto) 1fr;gap:10px;align-items:center;margin-bottom:8px}
+  .barLabel{font-family:var(--mono);font-size:.9rem;font-weight:700;text-align:right}
+  .barTrack{background:#E8ECEF;border-radius:6px;height:26px;position:relative;overflow:hidden}
+  .barFill{
+    background:var(--accent);height:100%;border-radius:6px;min-width:2px;
+    transition:width .4s ease;display:flex;align-items:center;
+  }
+  .barPct{
+    position:absolute;top:0;bottom:0;display:flex;align-items:center;
+    font-family:var(--mono);font-size:.78rem;font-weight:700;padding:0 6px;white-space:nowrap;
+  }
+  .empty{color:#5A6B78;font-size:.9rem;padding:14px;text-align:center;background:#fff;border:1.5px dashed var(--line);border-radius:10px}
+
+  @media (prefers-reduced-motion:reduce){
+    *{transition:none!important}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>QR Response Scanner</h1>
+  <span id="count">0 scanned</span>
+</header>
+
+<div class="controls">
+  <button id="btnStart">Start</button>
+  <button id="btnStop" disabled>Stop</button>
+  <button id="btnCopy">Copy</button>
+  <button id="btnAvg">Average</button>
+  <button id="btnTally">Tally</button>
+  <button id="btnChart">Chart</button>
+  <button id="btnTable">Table</button>
+  <button id="btnReset">Reset</button>
+</div>
+
+<div id="status">Press Start to begin scanning</div>
+
+<div id="camWrap"><video id="video" playsinline muted></video><div id="reticle"></div></div>
+<canvas id="frame" hidden></canvas>
+
+<div id="panelTable" class="panel on">
+  <h2>Responses</h2>
+  <div id="tableHolder"><div class="empty">No scans yet. Codes should contain a participant code and a response, e.g. <b>P012,7</b></div></div>
+</div>
+
+<div id="panelTally" class="panel">
+  <h2>Tally</h2>
+  <div id="tallyHolder"></div>
+</div>
+
+<div id="panelChart" class="panel">
+  <h2>Response distribution (%)</h2>
+  <div id="chartHolder"></div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  // ---- state ----
+  const entries = [];          // [{p, r}] in scan order
+  const byParticipant = new Map();
+  const lastSeen = new Map();  // raw text -> timestamp (cooldown)
+  let stream = null, scanning = false, detector = null, statusTimer = null;
+
+  const $ = id => document.getElementById(id);
+  const video = $("video"), canvas = $("frame"), ctx = canvas.getContext("2d", {willReadFrequently:true});
+
+  if ("BarcodeDetector" in window) {
+    try { detector = new BarcodeDetector({formats:["qr_code"]}); } catch(e){ detector = null; }
+  }
+
+  // ---- status strip ----
+  function setStatus(msg, cls, holdMs){
+    const s = $("status");
+    clearTimeout(statusTimer);
+    s.textContent = msg;
+    s.className = cls || "";
+    if (holdMs) statusTimer = setTimeout(()=>{ s.className=""; s.textContent = scanning ? "Scanning…" : "Ready"; }, holdMs);
+  }
+
+  // ---- parsing ----
+  function parseCode(text){
+    const tokens = text.trim().split(/[\s,;|]+/).filter(Boolean);
+    if (tokens.length < 2) return null;
+    return {p: tokens[0], r: tokens[1]};
+  }
+
+  // ---- scan handling ----
+  function handleDecoded(text){
+    const now = Date.now();
+    if (lastSeen.has(text) && now - lastSeen.get(text) < 2500) return; // ignore same code held in view
+    lastSeen.set(text, now);
+
+    const parsed = parseCode(text);
+    if (!parsed){ setStatus("Code not recognized — needs 2 values", "err", 1800); buzz(80); return; }
+
+    if (byParticipant.has(parsed.p)){
+      setStatus("Duplicate — " + parsed.p + " already recorded", "dup", 1800);
+      buzz([40,60,40]);
+      return;
+    }
+    byParticipant.set(parsed.p, parsed.r);
+    entries.push(parsed);
+    $("count").textContent = entries.length + " scanned";
+    renderTable();
+    setStatus("Recorded  " + parsed.p + " → " + parsed.r, "ok", 1500);
+    buzz(60);
+  }
+
+  function buzz(pattern){ if (navigator.vibrate) navigator.vibrate(pattern); }
+
+  async function scanLoop(){
+    if (!scanning) return;
+    if (video.readyState >= 2){
+      try{
+        if (detector){
+          const codes = await detector.detect(video);
+          if (codes.length) handleDecoded(codes[0].rawValue);
+        } else if (window.jsQR){
+          const w = video.videoWidth, h = video.videoHeight;
+          if (w && h){
+            canvas.width = w; canvas.height = h;
+            ctx.drawImage(video, 0, 0, w, h);
+            const img = ctx.getImageData(0, 0, w, h);
+            const code = jsQR(img.data, w, h, {inversionAttempts:"dontInvert"});
+            if (code && code.data) handleDecoded(code.data);
+          }
+        }
+      }catch(e){ /* keep scanning */ }
+    }
+    setTimeout(()=>requestAnimationFrame(scanLoop), 120);
+  }
+
+  // ---- camera ----
+  async function start(){
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({
+        video:{facingMode:{ideal:"environment"}, width:{ideal:1280}, height:{ideal:720}},
+        audio:false
+      });
+    }catch(e){
+      setStatus("Camera blocked. Allow camera access in your browser settings, and open this page over https://", "err");
+      return;
+    }
+    video.srcObject = stream;
+    await video.play();
+    $("camWrap").classList.add("on");
+    $("btnStart").disabled = true;
+    $("btnStop").disabled = false;
+    scanning = true;
+    setStatus("Scanning…");
+    showPanel("Table");
+    scanLoop();
+  }
+
+  function stop(){
+    scanning = false;
+    if (stream){ stream.getTracks().forEach(t=>t.stop()); stream = null; }
+    video.srcObject = null;
+    $("camWrap").classList.remove("on");
+    $("btnStart").disabled = false;
+    $("btnStop").disabled = true;
+    setStatus(entries.length + " unique responses recorded");
+    showPanel("Table");
+    renderTable();
+  }
+
+  // ---- panels ----
+  function showPanel(name){
+    ["Table","Tally","Chart"].forEach(n=>$("panel"+n).classList.toggle("on", n===name));
+  }
+
+  function renderTable(){
+    const holder = $("tableHolder");
+    if (!entries.length){
+      holder.innerHTML = '<div class="empty">No scans yet. Codes should contain a participant code and a response, e.g. <b>P012,7</b></div>';
+      return;
+    }
+    let html = "<table><thead><tr><th>Participant</th><th>Response</th></tr></thead><tbody>";
+    for (const e of entries) html += "<tr><td>"+esc(e.p)+"</td><td>"+esc(e.r)+"</td></tr>";
+    holder.innerHTML = html + "</tbody></table>";
+  }
+
+  function tallyData(){
+    const m = new Map();
+    for (const e of entries) m.set(e.r, (m.get(e.r)||0)+1);
+    // sort: numeric responses ascending, otherwise alphabetical
+    return [...m.entries()].sort((a,b)=>{
+      const na = parseFloat(a[0]), nb = parseFloat(b[0]);
+      if (!isNaN(na) && !isNaN(nb)) return na-nb;
+      return String(a[0]).localeCompare(String(b[0]));
+    });
+  }
+
+  function renderTally(){
+    const holder = $("tallyHolder");
+    if (!entries.length){ holder.innerHTML = '<div class="empty">Nothing to tally yet.</div>'; return; }
+    let html = "<table><thead><tr><th>Response</th><th class='num'>Count</th></tr></thead><tbody>";
+    for (const [r,c] of tallyData()) html += "<tr><td>"+esc(r)+"</td><td class='num'>"+c+"</td></tr>";
+    holder.innerHTML = html + "</tbody></table>";
+  }
+
+  function renderChart(){
+    const holder = $("chartHolder");
+    if (!entries.length){ holder.innerHTML = '<div class="empty">Nothing to chart yet.</div>'; return; }
+    const total = entries.length;
+    let html = "";
+    for (const [r,c] of tallyData()){
+      const pct = c/total*100;
+      const label = pct.toFixed(pct % 1 ? 1 : 0) + "%";
+      const inside = pct > 22; // put % label inside the bar if it fits
+      html += '<div class="barRow"><div class="barLabel">'+esc(r)+'</div>'+
+              '<div class="barTrack"><div class="barFill" style="width:'+pct+'%"></div>'+
+              '<span class="barPct" style="'+(inside?'left:0;color:#fff':'left:'+pct+'%;color:var(--ink)')+'">'+label+'</span></div></div>';
+    }
+    holder.innerHTML = html;
+  }
+
+  function esc(s){ return String(s).replace(/[&<>"']/g, m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m])); }
+
+  // ---- actions ----
+  async function copyPairs(){
+    if (!entries.length){ setStatus("Nothing to copy", "err", 1500); return; }
+    const text = entries.map(e=>"("+e.p+","+e.r+")").join("\n");
+    try{
+      await navigator.clipboard.writeText(text);
+      setStatus("Copied " + entries.length + " pairs to clipboard", "ok", 1800);
+    }catch(e){
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta);
+      ta.select(); document.execCommand("copy"); ta.remove();
+      setStatus("Copied " + entries.length + " pairs to clipboard", "ok", 1800);
+    }
+  }
+
+  function average(){
+    const nums = entries.map(e=>parseFloat(e.r)).filter(n=>!isNaN(n));
+    if (!nums.length){ setStatus("No numeric responses to average", "err", 2000); return; }
+    const avg = nums.reduce((a,b)=>a+b,0)/nums.length;
+    const skipped = entries.length - nums.length;
+    setStatus("Average: " + (Math.round(avg*100)/100) + " (" + nums.length + " responses" +
+              (skipped ? ", " + skipped + " non-numeric skipped" : "") + ")");
+  }
+
+  function reset(){
+    if (entries.length && !confirm("Delete all " + entries.length + " recorded responses?")) return;
+    entries.length = 0;
+    byParticipant.clear();
+    lastSeen.clear();
+    $("count").textContent = "0 scanned";
+    renderTable(); renderTally(); renderChart();
+    showPanel("Table");
+    setStatus("Cleared. Ready for the next scan");
+  }
+
+  // ---- wire up ----
+  $("btnStart").onclick = start;
+  $("btnStop").onclick = stop;
+  $("btnCopy").onclick = copyPairs;
+  $("btnAvg").onclick = average;
+  $("btnTally").onclick = ()=>{ renderTally(); showPanel("Tally"); };
+  $("btnChart").onclick = ()=>{ renderChart(); showPanel("Chart"); };
+  $("btnTable").onclick = ()=>{ renderTable(); showPanel("Table"); };
+  $("btnReset").onclick = reset;
+  window.addEventListener("pagehide", ()=>{ if (stream) stream.getTracks().forEach(t=>t.stop()); });
+})();
+</script>
+</body>
+</html>
